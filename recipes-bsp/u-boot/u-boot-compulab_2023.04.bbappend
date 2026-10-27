@@ -1,5 +1,8 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/hab/${PV}:${THISDIR}/hab:"
 
+# See hab-bootloader-check.bbclass
+HAB_UBOOT_SUPPORTED = "1"
+
 do_generate_resin_uboot_configuration:prepend() {
     d.appendVar('UBOOT_VARS', ' KERNEL_SIGN_IVT_OFFSET DTB_SIGN_IVT_OFFSET')
     hab_auth_file = os.path.join(d.getVar('STAGING_DIR_TARGET'), "sysroot-only", "hab_auth")
@@ -47,7 +50,6 @@ SRC_URI:append:iot-gate-imx8 = " \
 SRC_URI:append:iot-gate-imx8plus = " \
     file://compulab-imx8m-plus-adjust-environment-for-secure-bo.patch \
     file://u-boot-compulab-iot-gate-imx8plus-configure-for-secu.patch \
-    file://mach-imx-dt_optee-bail-out-if-optee-nodes-exists.patch \
     file://spl-delay-before-panic-on-authentication-failure.patch \
 "
 

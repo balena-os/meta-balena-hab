@@ -1,5 +1,8 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/hab:${THISDIR}/hab/${PV}:"
 
+# See hab-bootloader-check.bbclass
+HAB_UBOOT_SUPPORTED = "1"
+
 do_generate_resin_uboot_configuration:prepend() {
     d.appendVar('UBOOT_VARS', ' KERNEL_SIGN_IVT_OFFSET DTB_SIGN_IVT_OFFSET')
     hab_auth_file = os.path.join(d.getVar('STAGING_DIR_TARGET'), "sysroot-only", "hab_auth")
