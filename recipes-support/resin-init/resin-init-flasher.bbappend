@@ -27,4 +27,8 @@ do_install:append() {
 	fi
 }
 
-RDEPENDS:${PN}:append = "${@oe.utils.conditional('SIGN_API','','',' os-helpers-sb gnupg',d)}"
+# This layer is only used for signed builds, which cannot complete without
+# SIGN_API, so the dependencies of the scripts do not depend on it.
+# balena-init-flasher-diskenc creates the disk encryption key with caam-keygen
+# (keyctl-caam) and loads it with keyctl (keyutils)
+RDEPENDS:${PN}:append = " os-helpers-sb gnupg keyctl-caam keyutils"
