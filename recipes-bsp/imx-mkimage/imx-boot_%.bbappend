@@ -86,18 +86,32 @@ do_efuses() {
         bbfatal "PKI ID must be defined"
     fi
 
-    REQUEST_FILE=$(mktemp)
-    RESPONSE_FILE=$(mktemp)
+    _tmpdir=$(mktemp -d)
+    # In a file, so that the key is not in the command line
+    printf 'X-API-Key: %s\n' "${SIGN_API_KEY}" > "${_tmpdir}/headers"
     _timeout=60
-    if CURL_CA_BUNDLE="${STAGING_DIR_NATIVE}/etc/ssl/certs/ca-certificates.crt" curl --retry 5 --silent --show-error --max-time ${_timeout} "${SIGN_API}/imx/efuses/${SIGN_IMX_PKI_ID}" -X GET -H "Content-Type: application/json" -H "X-API-Key: ${SIGN_API_KEY}" --output "${RESPONSE_FILE}"; then
-        jq -r ".efuses" < "${RESPONSE_FILE}" | base64 -d > "${WORKDIR}/efuses.bin"
-    else
-        bbfatal "Failed to fetch efuses for ${SIGN_IMX_PKI_ID} with error $?"
-    fi
-    rm -f "${REQUEST_FILE}" "${RESPONSE_FILE}"
+    _status=$(CURL_CA_BUNDLE="${STAGING_DIR_NATIVE}/etc/ssl/certs/ca-certificates.crt" \
+        curl --retry 5 --silent --show-error --max-time ${_timeout} -w "%{http_code}" \
+        "${SIGN_API}/imx/efuses/${SIGN_IMX_PKI_ID}" -X GET -H "Content-Type: application/json" \
+        -H "@${_tmpdir}/headers" --output "${_tmpdir}/response") || _status="error $?"
+    case "${_status}" in
+        2*)
+            jq -r ".efuses" < "${_tmpdir}/response" | base64 -d > "${WORKDIR}/efuses.bin" || _status="invalid response"
+            ;;
+    esac
+    rm -rf "${_tmpdir}"
+    case "${_status}" in
+        2*) ;;
+        *) bbfatal "Failed to fetch the efuses of ${SIGN_IMX_PKI_ID}: ${_status}" ;;
+    esac
 
+    # lock.scr programs these words into the fuses, which cannot be undone.
+    # The HAB SRK hash is a SHA-256, 8 words
+    if [ "${SIGN_HAB_TYPE}" = "hab" ] && [ "$(stat -c %s "${WORKDIR}/efuses.bin")" -ne 32 ]; then
+        bbfatal "The efuses of ${SIGN_IMX_PKI_ID} are not a 32 byte SRK hash"
+    fi
     if [ ! -s "${WORKDIR}/efuses.bin" ]; then
-        bbfatal "Unspecified error - empty file"
+        bbfatal "The efuses of ${SIGN_IMX_PKI_ID} are empty"
     fi
     # Generate efuses programming script
     xxd -e -g 4 -c 4 -u "${WORKDIR}/efuses.bin" | awk '{print "0x" $2}' | awk 'BEGIN {BANK=5; ADDR=0;} { BANK+=(ADDR==0); $0="fuse prog "BANK" "ADDR" "$0; ADDR+=1 ; ADDR%=4;}1' > ${WORKDIR}/lock.scr
