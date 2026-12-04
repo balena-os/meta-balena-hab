@@ -15,5 +15,5 @@ SRC_URI:append:iot-gate-imx8plus = " \
 "
 
 do_configure:prepend:mx8m-generic-bsp () {
-    cat ${WORKDIR}/spl-size.cfg >> ${S}/configs/${MACHINE}_defconfig
+    cat ${UNPACKDIR}/spl-size.cfg >> ${S}/configs/${MACHINE}_defconfig
 }
