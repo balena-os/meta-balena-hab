@@ -31,12 +31,23 @@ def hab_sign_copies(d, copies, load_addr):
         with gzip.GzipFile(copy, 'wb', mtime=0) as f:
             f.write(signed)
 
+# do_hab_ivt appends the IVT offset of each file it signs to hab_auth, and the
+# signing tasks do not always run together. Drop the offsets of the files a
+# task signs again, so that U-Boot only finds the current ones
+def hab_drop_ivt_offsets(d, names):
+    hab_auth_path = os.path.join(d.getVar('STAGING_DIR_HOST'), 'hab_auth')
+    if not os.path.exists(hab_auth_path):
+        return
+    prefixes = tuple(name + '_IVT_OFFSET=' for name in names)
+    with open(hab_auth_path) as f:
+        lines = [l for l in f if not l.startswith(prefixes)]
+    with open(hab_auth_path, 'w') as f:
+        f.writelines(lines)
+
 python do_sign_dtb() {
     dtb_path = os.path.join(d.getVar('B'), "arch", d.getVar('ARCH'), "boot", "dts")
     signed_path = d.getVar('HAB_SIGNED_DTB_DIR')
-    hab_auth_path = os.path.join(d.getVar('STAGING_DIR_HOST'), 'hab_auth')
-    if os.path.exists(hab_auth_path):
-        os.remove(hab_auth_path)
+    hab_drop_ivt_offsets(d, [os.path.basename(dtb) for dtb in d.getVar('KERNEL_DEVICETREE').split()])
     hab_sign_copies(d, [(os.path.join(dtb_path, dtb), os.path.join(signed_path, dtb))
                         for dtb in d.getVar('KERNEL_DEVICETREE').split()],
                     d.getVar('HAB_DTB_LOAD_ADDR'))
@@ -45,6 +56,7 @@ do_sign_dtb[cleandirs] = "${HAB_SIGNED_DTB_DIR}"
 
 python do_sign_kernel_bundle() {
     bundles = ['.'.join([t, 'initramfs']) for t in d.getVar('KERNEL_IMAGETYPES').split()]
+    hab_drop_ivt_offsets(d, bundles)
     hab_sign_copies(d, [(os.path.join(d.getVar('B'), d.getVar('KERNEL_OUTPUT_DIR'), bundle),
                          os.path.join(d.getVar('HAB_SIGNED_KERNEL_DIR'), bundle))
                         for bundle in bundles],
