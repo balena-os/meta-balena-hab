@@ -1,67 +1,57 @@
 inherit hab
 
 python __anonymous () {
-    sign_artifact_names = []
-    boot_config_machine = "-".join([d.getVar('BOOT_NAME', True), d.getVar('MACHINE', True), d.getVar('UBOOT_CONFIG', True)]) + ".bin"
-    imxboot_targets = d.getVar('IMXBOOT_TARGETS', True)
-    for target in imxboot_targets.split():
-        sign_artifact_names.append(f"{boot_config_machine}-{target}")
-    d.setVar('SIGNING_ARTIFACTS', " ".join(sign_artifact_names))
+    # The imx-boot recipe names the images it builds
+    # imx-boot${BOOT_VARIANT}-${MACHINE}-<config>.bin-<target>, for each config
+    # in UBOOT_CONFIG and target in IMXBOOT_TARGETS. It composes the names in
+    # its compile loop, so compose the same ones here
+    boot_variant = d.getVar('BOOT_VARIANT') or ""
+    machine = d.getVar('MACHINE')
+    d.setVar('SIGNING_ARTIFACTS', " ".join(
+        f"imx-boot{boot_variant}-{machine}-{config}.bin-{target}"
+        for config in (d.getVar('UBOOT_CONFIG') or "").split()
+        for target in (d.getVar('IMXBOOT_TARGETS') or "").split()))
 }
 
-do_compile:append() {
-    for target in flash_evk print_fit_hab; do
-        if [ ! -f "${BOOT_STAGING}/${UBOOT_DTB_NAME}" ]; then
-            cp ${DEPLOY_DIR_IMAGE}/${BOOT_TOOLS}/${UBOOT_DTB_NAME} ${BOOT_STAGING}
-        fi
-        bbnote "building ${IMX_BOOT_SOC_TARGET} - ${target}"
-        make SOC=${IMX_BOOT_SOC_TARGET} dtbs=${UBOOT_DTB_NAME} ${target} 2>&1 | tee ${target}.log
-        install "${B}/${target}.log" "${BOOT_STAGING}/"
-    done
-}
-
+# Layout of the signed imx-boot image
+#
+# It is written at the start of the eMMC boot0 partition. The offsets are the
+# ones mkimage prints in its log. imx_signer finds the IVTs in the image and
+# signs the blocks 1, 2 and 3 in this order, as block 3 covers the FIT CSF.
+# It writes each CSF where mkimage left room for it, which its IVT points to.
+#
+#                    Offset in the image         Loaded by, to       Blocks
+# +----------------+ 0x0                         Boot ROM, OCRAM     -
+# | IVT, boot data |                                                 |
+# | SPL            |                                                 1
+# | DDR firmware   |                                                 |
+# +----------------+ csf_off                                         -
+# | SPL CSF        |
+# +----------------+ sld_header_off              SPL, DDR            -  -
+# | FIT FDT        |                                                 |  |
+# +----------------+ sld_header_off + 0x1000                         2  |
+# | FIT IVT        |                                                 |  |
+# +----------------+ sld_csf_off                                     -  |
+# | FIT CSF        |                                                    3
+# +----------------+ fit-fdt csf_off - 0x20                             |
+# | FIT FDT IVT    |                                                    |
+# +----------------+ fit-fdt csf_off                                    -
+# | FIT FDT CSF    |
+# +----------------+ fit-fdt csf_off + 0x1fe0    SPL, DDR            -
+# | U-Boot, DTB    |                                                 |
+# +----------------+                             SPL, OCRAM          2
+# | ATF            |                                                 |
+# +----------------+                                                 -
+#
+# 1: SPL block, the IVT, boot data, SPL and DDR firmware. Signed by the SPL
+#    CSF, the boot ROM authenticates it.
+# 2: FIT block, the FIT FDT and IVT, U-Boot, its DTB and ATF. Signed by the FIT
+#    CSF, the SPL authenticates it once it has loaded the images.
+# 3: FIT FDT block, the FIT FDT, IVT and CSF and the FIT FDT IVT. Signed by
+#    the FIT FDT CSF, the SPL authenticates it before it reads the FIT
+#    (CONFIG_IMX_SPL_FIT_FDT_SIGNATURE).
 do_sign_hab() {
-    if [ ! -f "${BOOT_STAGING}/flash_evk.log" ] || [ ! -f "${BOOT_STAGING}/print_fit_hab.log" ]; then
-        bbfatal "mkimage output files not available in ${BOOT_STAGING} directory"
-    fi
-
-    _payload=%%BIN_PATH%%
-    # Extract load address, offset and length from mkimage log file
-    eval $(awk  -F":" '(/hab block/)&&(gsub(/ /,"_",$1))&&($0=$1"=\""$2"\"")' ${BOOT_STAGING}/flash_evk.log)
-    # Append the image binary path
-    _spl_hab_block="${_spl_hab_block} \"${_payload}\""
-    _sld_hab_block="${_sld_hab_block} \"${_payload}\""
-
-    bbnote "_spl_hab_block=${_spl_hab_block} _sld_hab_block=${_sld_hab_block}"
-
-    # Extract load addresses, offsets and lengths from FIT log file
-    blocks=$(awk -v payload=${_payload} '(/^0x/)&&($0=","$0" \""payload"\" \\\n")' ORS=" " ${BOOT_STAGING}/print_fit_hab.log)
-
-    bbnote "blocks=${blocks}"
-
-    prepare_sign_csf
-
-    # Append blocks lines to template
-    cat ${WORKDIR}/csf > ${WORKDIR}/csf_fit
-    echo "$_sld_hab_block \ " >> ${WORKDIR}/csf_fit
-    echo "${blocks}" >> ${WORKDIR}/csf_fit
-
-    cat ${WORKDIR}/csf > ${WORKDIR}/csf_spl
-    echo "$_spl_hab_block" >> ${WORKDIR}/csf_spl
-
-    # Extract offsets from mkimage log file
-    eval $(awk '(/csf_off|sld_csf_off/)&&($0=$1"="$2)' ${BOOT_STAGING}/flash_evk.log)
-    bbnote "csf_off=${csf_off} sld_csf_off=${sld_csf_off}"
-
-    for SIGNING_ARTIFACT in ${SIGNING_ARTIFACTS}; do
-        # Generate CSF binaries
-        cst ${S}/${SIGNING_ARTIFACT} ${WORKDIR}/csf_fit
-        cst ${S}/${SIGNING_ARTIFACT} ${WORKDIR}/csf_spl
-
-        # Append signature to image offsets to generate signed FIT image
-        dd if=${WORKDIR}/csf_spl.bin of=${S}/${SIGNING_ARTIFACT} seek=$(printf "%d" ${csf_off}) bs=1 conv=notrunc
-        dd if=${WORKDIR}/csf_fit.bin of=${S}/${SIGNING_ARTIFACT} seek=$(printf "%d" ${sld_csf_off}) bs=1 conv=notrunc
-    done
+    hab_imx_signer ${S}/${1} ${S}/${1}
 }
 
 do_efuses() {
@@ -96,18 +86,32 @@ do_efuses() {
         bbfatal "PKI ID must be defined"
     fi
 
-    REQUEST_FILE=$(mktemp)
-    RESPONSE_FILE=$(mktemp)
+    _tmpdir=$(mktemp -d)
+    # In a file, so that the key is not in the command line
+    printf 'X-API-Key: %s\n' "${SIGN_API_KEY}" > "${_tmpdir}/headers"
     _timeout=60
-    if CURL_CA_BUNDLE="${STAGING_DIR_NATIVE}/etc/ssl/certs/ca-certificates.crt" curl --retry 5 --silent --show-error --max-time ${_timeout} "${SIGN_API}/imx/efuses/${SIGN_IMX_PKI_ID}" -X GET -H "Content-Type: application/json" -H "X-API-Key: ${SIGN_API_KEY}" --output "${RESPONSE_FILE}"; then
-        jq -r ".efuses" < "${RESPONSE_FILE}" | base64 -d > "${WORKDIR}/efuses.bin"
-    else
-        bbfatal "Failed to fetch efuses for ${SIGN_IMX_PKI_ID} with error $?"
-    fi
-    rm -f "${REQUEST_FILE}" "${RESPONSE_FILE}"
+    _status=$(CURL_CA_BUNDLE="${STAGING_DIR_NATIVE}/etc/ssl/certs/ca-certificates.crt" \
+        curl --retry 5 --silent --show-error --max-time ${_timeout} -w "%{http_code}" \
+        "${SIGN_API}/imx/efuses/${SIGN_IMX_PKI_ID}" -X GET -H "Content-Type: application/json" \
+        -H "@${_tmpdir}/headers" --output "${_tmpdir}/response") || _status="error $?"
+    case "${_status}" in
+        2*)
+            jq -r ".efuses" < "${_tmpdir}/response" | base64 -d > "${WORKDIR}/efuses.bin" || _status="invalid response"
+            ;;
+    esac
+    rm -rf "${_tmpdir}"
+    case "${_status}" in
+        2*) ;;
+        *) bbfatal "Failed to fetch the efuses of ${SIGN_IMX_PKI_ID}: ${_status}" ;;
+    esac
 
+    # lock.scr programs these words into the fuses, which cannot be undone.
+    # The HAB SRK hash is a SHA-256, 8 words
+    if [ "${SIGN_HAB_TYPE}" = "hab" ] && [ "$(stat -c %s "${WORKDIR}/efuses.bin")" -ne 32 ]; then
+        bbfatal "The efuses of ${SIGN_IMX_PKI_ID} are not a 32 byte SRK hash"
+    fi
     if [ ! -s "${WORKDIR}/efuses.bin" ]; then
-        bbfatal "Unspecified error - empty file"
+        bbfatal "The efuses of ${SIGN_IMX_PKI_ID} are empty"
     fi
     # Generate efuses programming script
     xxd -e -g 4 -c 4 -u "${WORKDIR}/efuses.bin" | awk '{print "0x" $2}' | awk 'BEGIN {BANK=5; ADDR=0;} { BANK+=(ADDR==0); $0="fuse prog "BANK" "ADDR" "$0; ADDR+=1 ; ADDR%=4;}1' > ${WORKDIR}/lock.scr
@@ -127,6 +131,8 @@ do_efuses[depends] += " \
 "
 do_efuses[network] = "1"
 
+# See hab_imx_signer
+do_efuses[vardepsexclude] += "SIGN_API_KEY"
 do_efuses[vardeps] += " \
     SIGN_API \
     SIGN_HAB_PKI_ID \
