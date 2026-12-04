@@ -7,9 +7,9 @@ HAB_UBOOT_SUPPORTED = "${@'1' if d.getVar('PV') == '2026.04' else '0'}"
 
 # Load the compressed kernel bundle out of the way of the unpacked one, which
 # can then be up to 124M, and the device tree at the address it is signed for.
-# Add the IVT offsets, which config_resin.h defines, and check the kernel is
-# unpacked at the address it is signed for. This runs after all the patches,
-# as the BSP layer patches the same lines.
+# Add the IVT offsets, which config_resin.h defines. This runs after all the
+# patches, as the BSP layer patches the same lines. do_check_hab_load_addr
+# checks the addresses in the built U-Boot.
 HAB_IMG_ADDR ?= "0x70000000"
 hab_variscite_env() {
     env="${S}/board/variscite/imx8mp_var_dart/imx8mp_var_dart.env"
@@ -17,9 +17,6 @@ hab_variscite_env() {
     dtb_ivt=$(sed -n 's/^#define DTB_SIGN_IVT_OFFSET //p' ${S}/include/config_resin.h)
     if [ -z "$kernel_ivt" ] || [ -z "$dtb_ivt" ]; then
         bbfatal "IVT offsets not found in config_resin.h"
-    fi
-    if ! grep -q "^CONFIG_SYS_LOAD_ADDR=${HAB_KERNEL_LOAD_ADDR}$" ${S}/configs/imx8mp_var_dart_defconfig; then
-        bbfatal "The kernel is not unpacked at ${HAB_KERNEL_LOAD_ADDR}, where it is signed for"
     fi
     sed -i -e 's/^img_addr=.*/img_addr=${HAB_IMG_ADDR}/' \
         -e 's/^fdt_addr_r=.*/fdt_addr_r=${HAB_DTB_LOAD_ADDR}/' \
