@@ -2,7 +2,7 @@ BOOT_TOOLS = "imx-boot-tools"
 
 DEPENDS:append = " coreutils-native curl-native jq-native ca-certificates-native xxd-native"
 
-inherit deploy
+inherit deploy sign-api
 
 BALENA_SIGN_SLOT_INDEX ?= "0"
 BALENA_SIGN_CERTS_KEY_LENGTH ?= "4096"
@@ -31,10 +31,6 @@ cst() {
         return 1
     fi
 
-    if [ "x${SIGN_API_KEY}" = "x" ]; then
-        bbfatal "Signing API key must be defined"
-    fi
-
     if [ "${SIGN_HAB_TYPE}" = "hab" ]; then
         if [ "x${SIGN_HAB_PKI_ID}" = "x" ]; then
             bbfatal "HAB PKI ID must be defined"
@@ -61,13 +57,10 @@ cst() {
     # Timeout is 1 minute plus 1 minute per MB
     _timeout=$(expr 60 +  $_size / 1024 / 1024 \* 60)
     echo "{\"pki_id\": \"${SIGN_IMX_PKI_ID}\", \"hab_type\": \"${SIGN_HAB_TYPE}\",\"payload\": \"$(base64 -w 0 ${_input_artifact})\", \"csf\": \"$(base64 -w 0 ${_csf_artifact})\" }" > "${REQUEST_FILE}"
-    if _status_code=$(CURL_CA_BUNDLE="${STAGING_DIR_NATIVE}/etc/ssl/certs/ca-certificates.crt" curl --retry 5 --silent --show-error --max-time ${_timeout} -w "%{http_code}" "${SIGN_API}/imx/cst" -X POST -H "Content-Type: application/json" -H "X-API-Key: ${SIGN_API_KEY}" -d "@${REQUEST_FILE}" --output "${RESPONSE_FILE}"); then
-        case "${_status_code}" in
-            2*) jq -r ".csf_bin" < "${RESPONSE_FILE}" | base64 -d > "${_output_artifact}" ;;
-            *) bbfatal "Failed to sign ${_input_artifact} with error $? and status code ${_status_code}" ;;
-        esac
+    if sign_api_post_json "/imx/cst" "${REQUEST_FILE}" "${RESPONSE_FILE}" --max-time ${_timeout}; then
+        jq -r ".csf_bin" < "${RESPONSE_FILE}" | base64 -d > "${_output_artifact}"
     else
-        bbfatal "Failed to sign ${_input_artifact} with error $?"
+        bbfatal "Failed to sign ${_input_artifact}"
     fi
 
     if [ ! -s "${_output_artifact}" ]; then
@@ -267,6 +260,8 @@ do_sign[depends] += " \
     jq-native:do_populate_sysroot \
     ca-certificates-native:do_populate_sysroot \
 "
+# Carry the signing API key in the task environment
+do_sign[prefuncs] += "sign_api_env"
 do_sign[network] = "1"
 
 do_sign[vardeps] += " \

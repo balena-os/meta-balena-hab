@@ -72,10 +72,6 @@ do_efuses() {
         return 1
     fi
 
-    if [ "x${SIGN_API_KEY}" = "x" ]; then
-        bbfatal "Signing API key must be defined"
-    fi
-
     if [ "${SIGN_HAB_TYPE}" = "hab" ]; then
         if [ "x${SIGN_HAB_PKI_ID}" = "x" ]; then
             bbfatal "HAB PKI ID must be defined"
@@ -96,15 +92,15 @@ do_efuses() {
         bbfatal "PKI ID must be defined"
     fi
 
-    REQUEST_FILE=$(mktemp)
     RESPONSE_FILE=$(mktemp)
     _timeout=60
-    if CURL_CA_BUNDLE="${STAGING_DIR_NATIVE}/etc/ssl/certs/ca-certificates.crt" curl --retry 5 --silent --show-error --max-time ${_timeout} "${SIGN_API}/imx/efuses/${SIGN_IMX_PKI_ID}" -X GET -H "Content-Type: application/json" -H "X-API-Key: ${SIGN_API_KEY}" --output "${RESPONSE_FILE}"; then
+    if sign_api_request "/imx/efuses/${SIGN_IMX_PKI_ID}" "${RESPONSE_FILE}" \
+            -H "Content-Type: application/json" --max-time ${_timeout}; then
         jq -r ".efuses" < "${RESPONSE_FILE}" | base64 -d > "${WORKDIR}/efuses.bin"
     else
-        bbfatal "Failed to fetch efuses for ${SIGN_IMX_PKI_ID} with error $?"
+        bbfatal "Failed to fetch efuses for ${SIGN_IMX_PKI_ID}"
     fi
-    rm -f "${REQUEST_FILE}" "${RESPONSE_FILE}"
+    rm -f "${RESPONSE_FILE}"
 
     if [ ! -s "${WORKDIR}/efuses.bin" ]; then
         bbfatal "Unspecified error - empty file"
@@ -125,6 +121,8 @@ do_efuses[depends] += " \
     ca-certificates-native:do_populate_sysroot \
     xxd-native:do_populate_sysroot \
 "
+# Carry the signing API key in the task environment
+do_efuses[prefuncs] += "sign_api_env"
 do_efuses[network] = "1"
 
 do_efuses[vardeps] += " \
